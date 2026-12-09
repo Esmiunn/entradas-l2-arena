@@ -168,6 +168,7 @@ const EJEMPLO = {
     "campo-J":{nombre:"Platea J",precio:55000,color:"#7fb3cc",venta:true,ocup:15},
     "campo-pie":{nombre:"Campo general",precio:48000,color:"#c41230",venta:true,ocup:25},
     "alta-pref":{nombre:"Platea Lounge",precio:90000,color:"#b8b8b8",venta:true,ocup:20}}};
+EJEMPLO.campo.escalonLounge = 0.4;   // SUPUESTO: alto de cada escalon del Lounge (m); el 3D trae la bandeja plana
 EJEMPLO.campo.sinFoh = 0;   // 1 = show sin FOH: se habilitan las 56 butacas de su lugar (filas 21 a 27, asientos 24 a 31)
 EJEMPLO.campo.palcoPersonas = 6;   // personas por palco (SUPUESTO); el precio es por palco entero
 EJEMPLO.campo.plateaFilas = 5; EJEMPLO.campo.plateaPorFila = 20;
@@ -229,7 +230,8 @@ const scene = new THREE.Scene(); scene.background = new THREE.Color(0x07060a);
 const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 800);
 renderer.localClippingEnabled = true;
 const CLIP = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6);   // corte horizontal: saca el anillo de arriba en planta baja
-const CLIPS = [CLIP];   // L2: solo el corte horizontal (campo: sin la bandeja; bandeja: sin pasarelas, rig ni techo)
+const CLIPS = [CLIP];
+const CLIP_S = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6), CLIPS_S = [CLIP_S];   // butacas y gradas del Lounge: el mismo corte pero mas alto en la bandeja   // L2: solo el corte horizontal (campo: sin la bandeja; bandeja: sin pasarelas, rig ni techo)
 const hemi = new THREE.HemisphereLight(0xffffff, 0x2a2026, 1.6); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(30, 60, 20); scene.add(sun);
 scene.fog = new THREE.FogExp2(0x07060a, 0);
@@ -332,7 +334,7 @@ function vision(s){
 
 // butacas: una malla repetida por cada lugar (asiento + respaldo)
 const seatGeo = mergeGeometries([new THREE.BoxGeometry(.44,.06,.40).translate(0,0,0), new THREE.BoxGeometry(.44,.42,.06).translate(0,.22,.19)]);
-const seatMat = new THREE.MeshStandardMaterial({roughness:.6, clippingPlanes: CLIPS});   /* el corte tambien saca la bandeja en la vista del campo */
+const seatMat = new THREE.MeshStandardMaterial({roughness:.6, clippingPlanes: CLIPS_S});   /* el corte tambien saca la bandeja en la vista del campo */
 let mesh = null, SEATS = [], selected = -1;
 const OCC = new THREE.Color(0x3a3537), SEL = new THREE.Color(0xffffff), OFF = new THREE.Color(0x1c191a);
 function hash(s){ let h = 2166136261; for(let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
@@ -395,6 +397,23 @@ function sinTroneras(ts){
   for(const k in n){ const z = k.split("|")[0]; full[z] = Math.max(full[z] || 0, n[k]); }
   return ts.filter(t => n[col(t)] >= full[t.z] * .85);
 }
+// gradas del Lounge: cada escalon sube H desde el borde entre filas hasta la pared del fondo (el 3D trae la bandeja plana)
+let gradas = null;
+function gradasLounge(H){
+  if(gradas){ scene.remove(gradas); gradas.traverse(o => o.geometry && o.geometry.dispose()); gradas = null; }
+  if(!(H > 0)) return;
+  const zs = [...new Set(DATA.arriba.sillas.map(s => s[2]))].sort((a, b) => a - b).map(f => { const r = DATA.arriba.sillas.filter(s => s[2] === f); return r.reduce((a, s) => a + s[1], 0) / r.length; });
+  const x0 = DATA.sala.x[0], x1 = DATA.sala.x[1], zb = DATA.sala.z[1], y0 = DATA.sala.bandeja;
+  const mat = new THREE.MeshStandardMaterial({color: 0x2a2a2c, roughness: .85, clippingPlanes: CLIPS_S});
+  gradas = new THREE.Group(); gradas.name = "gradas lounge";
+  for(let k = 1; k <= zs.length; k++){   // escalon k: desde la mitad entre la fila k y la k+1 (o detras de la ultima fila: la barra)
+    const za = k < zs.length ? (zs[k-1] + zs[k]) / 2 : zs[k-1] + .55; if(za >= zb) continue;
+    // la escalera de la bandeja (x+, desde z 14,3 hacia el fondo) queda libre
+    const box = (xa, xb, z0, z1) => { if(z1 <= z0) return; const m = new THREE.Mesh(new THREE.BoxGeometry(xb - xa, H, z1 - z0), mat); m.position.set((xa + xb) / 2, y0 + (k - .5) * H, (z0 + z1) / 2); gradas.add(m); };
+    box(x0, x1, za, Math.min(zb, 14.3)); box(x0, Math.min(x1, 11.2), Math.max(za, 14.3), zb);
+  }
+  scene.add(gradas);
+}
 let pie = null, tiles = null, TILES = [], genSel = null, LEVEL = "baja";
 // tribuna alta: entrada general (sin butacas). Cada lugar de 0,50 m del escalon es un "lugar" de la capacidad; se pinta plano.
 const tileGeo = new THREE.BoxGeometry(.5, .04, .42);   // pegados: la bandeja se ve pintada entera, no como butacas
@@ -435,10 +454,11 @@ function rebuild(){
   const all = DATA.butacas.map(s => ({...s, z: s.z.replace(" ", "-")}));
   SEATS = all.filter(s => !s.z.startsWith("alta")).concat(sillas ? campoSeats() : []);   // campo de pie: solo de pie (sin platea)
   TILES = all.filter(s => s.z.startsWith("alta"));
-  if(DATA.arriba){   // bandeja preferencial (plano de evacuacion, hoja 2): 3 filas de butacas + banquetas de la barra alta
-    const yb = DATA.sala.bandeja + .45, fb = DATA.arriba.filaBarra;
-    SEATS = SEATS.concat(DATA.arriba.sillas.map(([x, z, f, n]) => ({z: "alta-pref", f: f === fb ? "Barra" : f, n, p: [x, yb, z], d: [0, -1], plano: true})));
+  if(DATA.arriba){   // Lounge (plano de evacuacion, hoja 2): 3 filas de butacas escalonadas; la fila 1 (baranda) es la mas baja
+    const yb = DATA.sala.bandeja + .45, fb = DATA.arriba.filaBarra, H = CFG.campo.escalonLounge;
+    SEATS = SEATS.concat(DATA.arriba.sillas.map(([x, z, f, n]) => ({z: "alta-pref", f: f === fb ? "Barra" : f, n, p: [x, yb + (f - 1) * H, z], d: [0, -1], plano: true})));
     TILES = [];
+    gradasLounge(H);
   }
   mesh = new THREE.InstancedMesh(seatGeo, seatMat, SEATS.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0,1,0), one = new THREE.Vector3(1,1,1);
@@ -548,6 +568,7 @@ function step(now){
   const top = !inSeat;                                                    // vista de arriba
   for(const o of roof) o.visible = true;
   CLIP.constant = !top ? 1e6 : LEVEL === "baja" ? 2.6 : (DATA && DATA.sala ? DATA.sala.bandeja : 4) + 1.2;   // campo: sin bandeja; bandeja: sin pasarelas ni rig
+  CLIP_S.constant = LEVEL === "alta" && top && DATA && DATA.sala ? DATA.sala.bandeja + 2.4 : CLIP.constant;   // que entren las gradas del Lounge   // campo: sin bandeja; bandeja: sin pasarelas ni rig
   if(tiles) tiles.visible = LEVEL === "alta" && !inSeat;
   if(pie) pie.visible = !inSeat;                                          // desde el lugar se ve el piso real
   palcoGrp.visible = LEVEL === "baja" && !inSeat;                       // la marca de los palcos es solo para la vista de arriba
@@ -561,7 +582,7 @@ window.__dbg = {cam, controls, scene, THREE, get MODEL(){return MODEL}, get DATA
 function setLevel(lvl, move = true){
   LEVEL = lvl; $("bBaja").setAttribute("aria-pressed", String(lvl === "baja")); $("bAlta").setAttribute("aria-pressed", String(lvl === "alta"));
   $("lvlNote").textContent = lvl === "baja" ? "Campo: elegí un sector o tocá una silla (con el campo de pie, tocá dónde te gustaría pararte)."
-    : "Bandeja preferencial: butacas numeradas y banquetas en la barra alta. Tocá una para ver desde ahí.";
+    : "Platea Lounge (bandeja): 3 filas de butacas numeradas en gradas; la fila 1 es la de la baranda. Tocá una para ver desde ahí.";
   focus = null; paint(); list();
   if(move){ const v = topView(lvl); flyTo(v.pos, v.tgt, false); }
 }
@@ -754,7 +775,7 @@ $("bModo").addEventListener("click", () => { CFG.campo.modo = CFG.campo.modo ===
 const FS = [["nombre","Nombre del show","text"],["gira","Gira o subtítulo","text"],["fecha","Fecha","date"],["hora","Hora","time"],["lugar","Lugar","text"],["moneda","Moneda (código, ej. ARS o USD)","text"]];
 const FC = [["filas","Filas de sillas","number",1,60,1],["porFila","Sillas por fila","number",2,80,1],["filasVip","Filas VIP (las primeras)","number",0,60,1],
   ["distEscenario","Distancia al escenario (m)","number",1,15,.1],["sepFila","Separación entre filas (m)","number",.7,2,.05],["sepAsiento","Ancho de cada silla (m)","number",.45,1,.01],
-  ["pasillo","Pasillo central (m)","number",0,6,.1],["capacidadPie","Capacidad de pie (personas)","number",0,10000,10],["sinFoh","Show sin FOH: 1 = sí (+56 butacas), 0 = no","number",0,1,1],
+  ["pasillo","Pasillo central (m)","number",0,6,.1],["capacidadPie","Capacidad de pie (personas)","number",0,10000,10],["sinFoh","Show sin FOH: 1 = sí (+56 butacas), 0 = no","number",0,1,1],["escalonLounge","Alto de cada escalón del Lounge (m)","number",0,1,.05],
   ["anguloBaja","Ángulo muerto de visión, campo (°)","number",0,80,1],["anguloAlta","Ángulo muerto de visión, bandeja (°)","number",0,80,1]];
 function inp(lbl, type, val, on, a){ const l = document.createElement("label"); l.textContent = lbl; const i = document.createElement("input"); i.type = type; i.value = val;
   if(a){ i.min = a[0]; i.max = a[1]; i.step = a[2]; } i.disabled = !canEdit; i.addEventListener("input", () => { on(i); dirty = true; $("saveSt").textContent = "Hay cambios sin guardar."; }); l.append(i); return l; }
