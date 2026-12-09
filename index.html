@@ -333,7 +333,8 @@ function vision(s){
 }
 
 // butacas: una malla repetida por cada lugar (asiento + respaldo)
-const seatGeo = mergeGeometries([new THREE.BoxGeometry(.44,.06,.40).translate(0,0,0), new THREE.BoxGeometry(.44,.42,.06).translate(0,.22,.19)]);
+const seatGeo = mergeGeometries([new THREE.BoxGeometry(.44,.06,.40).translate(0,0,0), new THREE.BoxGeometry(.44,.42,.06).translate(0,.22,.19),
+  ...[[-.19,-.17],[.19,-.17],[-.19,.17],[.19,.17]].map(([x, z]) => new THREE.BoxGeometry(.035,.42,.035).translate(x,-.24,z))]);   // 4 patas hasta el piso
 const seatMat = new THREE.MeshStandardMaterial({roughness:.6, clippingPlanes: CLIPS_S});   /* el corte tambien saca la bandeja en la vista del campo */
 let mesh = null, SEATS = [], selected = -1;
 const LG_SEL = new THREE.Color(0xc41230), LG_OCC = new THREE.Color(0xa6a6a6);
@@ -350,6 +351,8 @@ function campoSeats(){
       for(let f = 21; f <= 27; f++){ const a = ss.find(s => s[2] === f && s[3] === 23), b = ss.find(s => s[2] === f && s[3] === 32); if(!a || !b) continue;
         for(let n = 24; n <= 31; n++){ const t = (n - 23) / 9; ss.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, f, n]); } }
     }
+    // el FOH del 3D esta ~10 cm corrido respecto del hueco del plot: el asiento 32 de las filas 22-27 lo pisaba -> 32 a 36 se corren 22 cm (hacia el pasillo, que queda de 1 m)
+    if(!CFG.campo.sinFoh) ss = ss.map(([x, z, f, n]) => f >= 22 && n >= 32 && n <= 36 ? [x + .22, z, f, n] : [x, z, f, n]);
     return ss.map(([x, z, f, n]) => ({z: "campo-" + sec(f, n), f, n, p: [x, DATA.cancha.y + .45, z], d: [0, -1], plano: true}));
   }
   const c = CFG.campo, cz = DATA.cancha, out = [];
@@ -501,11 +504,14 @@ function rebuild(){
   PALCOS.forEach(pc => { const sc = CFG.sectores.palcos; pc.motivo = vision(pc); pc.venta = !!(sc && sc.venta) && !pc.motivo; pc.occ = !pc.venta || hash("palco-" + pc.id) * 100 < (sc ? sc.ocup : 0); pc.score = score(pc.p, "palcos"); });
   selected = -1; genSel = null; palcoSel = -1; setSpot(null); paint(); showTicket(); list(); ledDraw(performance.now());
 }
+let REAL = false;   // vista desde la butaca: sillas negras como las de verdad (los colores son solo para elegir desde arriba)
+const NEGRA = new THREE.Color(0x141414);
 function paint(){
   if(!mesh) return;
   const c = new THREE.Color(), W = new THREE.Color(0xffffff);
   SEATS.forEach((s, i) => {
     const sc = CFG.sectores[s.z];
+    if(REAL){ mesh.setColorAt(i, NEGRA); return; }
     const lg = s.z === "alta-pref";   // Lounge: piso blanco -> elegida en rojo, vendida en gris claro
     if(i === selected) c.copy(lg ? LG_SEL : SEL); else if(!s.venta) c.copy(lg ? LG_OCC : OFF); else if(s.occ || inCart(s.id)) c.copy(lg ? LG_OCC : OCC);
     else c.set(focus && focus !== s.z ? dim(sc.color) : sc.color);
@@ -580,6 +586,7 @@ function step(now){
   } else controls.update();
   const inSeat = !!(seatView || (fly && fly.seat));
   const top = !inSeat;                                                    // vista de arriba
+  if(inSeat !== REAL){ REAL = inSeat; paint(); }
   for(const o of roof) o.visible = true;
   CLIP.constant = !top ? 1e6 : LEVEL === "baja" ? 2.6 : (DATA && DATA.sala ? DATA.sala.bandeja : 4) + 1.2;   // campo: sin bandeja; bandeja: sin pasarelas ni rig
   CLIP_S.constant = LEVEL === "alta" && top && DATA && DATA.sala ? DATA.sala.bandeja + 2.4 : CLIP.constant;   // que entren las gradas del Lounge   // campo: sin bandeja; bandeja: sin pasarelas ni rig
@@ -744,7 +751,8 @@ $("bVer").addEventListener("click", () => {
 $("bUp").addEventListener("click", () => {
   const cur = palcoSel >= 0 ? PALCOS[palcoSel] : genSel ? (spot || genPoint(genSel)) : selected >= 0 ? SEATS[selected] : null; if(!cur) return;
   const curScore = score(cur.p, cur.z), curPrice = CFG.sectores[cur.z].precio;
-  const cands = SEATS.filter((s, i) => i !== selected && s.venta && !s.occ && !inCart(s.id) && s.score >= curScore + 4);
+  const cands = SEATS.filter((s, i) => i !== selected && s.venta && !s.occ && !inCart(s.id) && s.score >= curScore + 4
+    && CFG.sectores[s.z].precio >= curPrice);   // mejorar = mismo sector o uno de mas categoria, nunca uno mas barato
   const note = $("tUp"); note.hidden = false;
   if(!cands.length){ note.textContent = "Ya elegiste uno de los mejores lugares que quedan libres."; return; }
   cands.sort((a, b) => (CFG.sectores[a.z].precio - CFG.sectores[b.z].precio) || (b.score - a.score));
