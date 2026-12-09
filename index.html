@@ -149,7 +149,7 @@ const ZONAS = [
   ["alta-S","Bandeja del fondo (entrada general)"]];
 const EJEMPLO = {
   show:{nombre:"Nombre del show",gira:"Gira 2027",fecha:"2027-04-17",hora:"21:00",lugar:"L2 Arena",moneda:"ARS"},
-  campo:{modo:"pie",filas:16,porFila:30,sepFila:0.95,sepAsiento:0.55,pasillo:1.8,distEscenario:2.4,filasVip:4,capacidadPie:1300},
+  campo:{modo:"sillas",filas:16,porFila:30,sepFila:0.95,sepAsiento:0.55,pasillo:1.8,distEscenario:2.4,filasVip:8,capacidadPie:1300},
   sectores:{
     "campo-vip":{nombre:"Campo VIP",precio:95000,color:"#e8b931",venta:true,ocup:35},
     "campo":{nombre:"Campo",precio:65000,color:"#c41230",venta:true,ocup:20},
@@ -229,7 +229,7 @@ new ResizeObserver(resize).observe(stageEl);
 const caps = [];
 let MODEL = null;
 const BLOB = "/_blob/132d04446077975ca4549d72dcf9b6ce";   // en la pagina de Claude el modelo va como archivo guardado
-let DATA = null, roof = [], stagePt = new THREE.Vector3();
+let DATA = null, roof = [], valla = [], stagePt = new THREE.Vector3();
 async function getWithProgress(url, label){
   const r = await fetch(url); if(!r.ok) throw new Error(url);
   const total = +r.headers.get("Content-Length") || 0, rd = r.body.getReader(), parts = []; let got = 0;
@@ -244,6 +244,7 @@ try{
   catch(e){ buf = await getWithProgress(BLOB, "Cargando el estadio…"); }
   const gltf = await new GLTFLoader().parseAsync(buf, "");
   gltf.scene.traverse(o => { if(o.isMesh){ if(/^techo/i.test(o.name) || /^techo/i.test(o.parent?.name || "")) roof.push(o);
+    if(/^valla/i.test(o.name) || /^valla/i.test(o.parent?.name || "")) valla.push(o);
     for(const m of [].concat(o.material)) m.clippingPlanes = CLIPS; } });   // en planta baja se corta todo lo que esta arriba de +6,35
   scene.add(gltf.scene); MODEL = gltf.scene;
   stagePt.fromArray(DATA.escenario);
@@ -305,7 +306,7 @@ function ledDraw(now){
 // visibilidad: atras de la linea del frente del escenario no se vende; de costado, la diagonal muerta (el lugar ve la boca
 // del escenario solo si esta adelante de la linea que sale de cada borde de la boca con el angulo configurado; mas exigente arriba)
 function vision(s){
-  if(!SB) return "";
+  if(!SB || s.plano) return "";   // las sillas del plot oficial se venden todas
   const zf = SB.max.z, cz = DATA.cancha, dirZ = Math.sign(((cz.z[0] + cz.z[1]) / 2) - zf) || 1;
   const dz = (s.p[2] - zf) * dirZ; if(dz < .3) return "Detrás de la línea del escenario";
   const xc = (SB.min.x + SB.max.x) / 2, half = (SB.max.x - SB.min.x) / 2 - .9;   // menos las patas de tela
@@ -323,6 +324,8 @@ const OCC = new THREE.Color(0x3a3537), SEL = new THREE.Color(0xffffff), OFF = ne
 function hash(s){ let h = 2166136261; for(let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
 function campoSeats(){
   if(!DATA) return [];
+  // plot oficial (L2 ARENA - 2026.dwg): 1316 sillas con su fila y numero reales; las primeras filasVip son VIP
+  if(DATA.plano) return DATA.plano.sillas.map(([x, z, f, n]) => ({z: f <= CFG.campo.filasVip ? "campo-vip" : "campo", f, n, p: [x, DATA.cancha.y + .45, z], d: [0, -1], plano: true}));
   const c = CFG.campo, cz = DATA.cancha, out = [];
   const zf = DATA.frente_escenario, dirZ = Math.sign(((cz.z[0]+cz.z[1])/2) - zf) || 1; // hacia la cancha
   const half = Math.floor(c.porFila / 2), x0 = stagePt.x;
@@ -405,6 +408,7 @@ function rebuild(){
   if(tiles){ scene.remove(tiles); tiles.dispose(); }
   if(pie){ scene.remove(pie); pie.geometry.dispose(); pie = null; }
   const sillas = CFG.campo.modo === "sillas";
+  for(const o of valla) o.visible = !sillas;   // con sillas no hay valla delante del escenario
   const all = DATA.butacas.map(s => ({...s, z: s.z.replace(" ", "-")}));
   SEATS = all.filter(s => !s.z.startsWith("alta")).concat(sillas ? campoSeats() : []);   // campo de pie: solo de pie (sin platea)
   TILES = all.filter(s => s.z.startsWith("alta"));
@@ -726,7 +730,7 @@ function inp(lbl, type, val, on, a){ const l = document.createElement("label"); 
   if(a){ i.min = a[0]; i.max = a[1]; i.step = a[2]; } i.disabled = !canEdit; i.addEventListener("input", () => { on(i); dirty = true; $("saveSt").textContent = "Hay cambios sin guardar."; }); l.append(i); return l; }
 function fillForm(){
   const fs = $("fShow"); fs.replaceChildren(...FS.map(([k, l, t]) => inp(l, t, CFG.show[k], i => { CFG.show[k] = k === "moneda" ? i.value.toUpperCase().trim() : i.value; header(); })));
-  const fc = $("fCampo"); fc.replaceChildren(...FC.map(([k, l, t, a, b, s]) => inp(l, t, CFG.campo[k], i => { const v = parseFloat(i.value); if(!isNaN(v)) CFG.campo[k] = Math.min(b, Math.max(a, v)); }, [a, b, s])));
+  const fc = $("fCampo"); fc.replaceChildren(...FC.filter(([k]) => !(DATA && DATA.plano) || !["filas","porFila","distEscenario","sepFila","sepAsiento","pasillo"].includes(k)).map(([k, l, t, a, b, s]) => inp(l, t, CFG.campo[k], i => { const v = parseFloat(i.value); if(!isNaN(v)) CFG.campo[k] = Math.min(b, Math.max(a, v)); }, [a, b, s])));
   for(const b of $("segModo").children){ b.setAttribute("aria-pressed", String(CFG.campo.modo === b.dataset.m)); b.disabled = !canEdit; }
   const tb = $("fSec"); tb.replaceChildren();
   for(const [z, desc] of ZONAS){
