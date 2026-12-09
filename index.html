@@ -145,16 +145,30 @@ td input{width:100%}
 const $ = id => document.getElementById(id);
 // ------------------------------------------------------------------ configuracion (valores de ejemplo, editables)
 const ZONAS = [
-  ["campo-vip","Campo, primeras filas (con sillas)"],["campo","Campo, resto (con sillas)"],["campo-pie","Campo de pie"],
-  ["alta-pref","Bandeja preferencial (butacas y barra alta)"]];
+  // sectores del plano "Plateas L2 ARENA con sectores" (asientos 1-18 / 19-36 / 37-54 de cada fila)
+  ["campo-A","Premium A: filas 1 a 8, asientos 1 a 18"],["campo-B","Premium B: filas 1 a 8, asientos 19 a 36"],["campo-C","Premium C: filas 1 a 8, asientos 37 a 54"],
+  ["campo-D","Gold D: filas 9 a 14, asientos 1 a 18"],["campo-E","Gold E: filas 9 a 14, asientos 19 a 36"],["campo-F","Gold F: filas 9 a 14, asientos 37 a 54"],
+  ["campo-G","Silver G: filas 15 a 20, asientos 1 a 18"],["campo-H","Silver H: filas 15 a 20, asientos 19 a 36"],["campo-I","Silver I: filas 15 a 20, asientos 37 a 54"],
+  ["campo-J","Platea J: filas 21 a 27"],["campo-pie","Campo de pie"],
+  ["alta-pref","Platea Lounge (bandeja, butacas)"]];
 const EJEMPLO = {
   show:{nombre:"Nombre del show",gira:"Gira 2027",fecha:"2027-04-17",hora:"21:00",lugar:"L2 Arena",moneda:"ARS"},
   campo:{modo:"sillas",filas:16,porFila:30,sepFila:0.95,sepAsiento:0.55,pasillo:1.8,distEscenario:2.4,filasVip:8,capacidadPie:1300},
   sectores:{
-    "campo-vip":{nombre:"Campo VIP",precio:95000,color:"#e8b931",venta:true,ocup:35},
-    "campo":{nombre:"Campo",precio:65000,color:"#c41230",venta:true,ocup:20},
+    // colores = grupos de mismo valor del plano (B / A-C-E / D-F-H / G-I / J / Lounge); precios de EJEMPLO
+    "campo-A":{nombre:"Premium A",precio:100000,color:"#f5a623",venta:true,ocup:30},
+    "campo-B":{nombre:"Premium B",precio:120000,color:"#f2e600",venta:true,ocup:35},
+    "campo-C":{nombre:"Premium C",precio:100000,color:"#f5a623",venta:true,ocup:30},
+    "campo-D":{nombre:"Gold D",precio:85000,color:"#3fbf7f",venta:true,ocup:25},
+    "campo-E":{nombre:"Gold E",precio:100000,color:"#f5a623",venta:true,ocup:25},
+    "campo-F":{nombre:"Gold F",precio:85000,color:"#3fbf7f",venta:true,ocup:25},
+    "campo-G":{nombre:"Silver G",precio:70000,color:"#e872c2",venta:true,ocup:20},
+    "campo-H":{nombre:"Silver H",precio:85000,color:"#3fbf7f",venta:true,ocup:20},
+    "campo-I":{nombre:"Silver I",precio:70000,color:"#e872c2",venta:true,ocup:20},
+    "campo-J":{nombre:"Platea J",precio:55000,color:"#7fb3cc",venta:true,ocup:15},
     "campo-pie":{nombre:"Campo general",precio:48000,color:"#c41230",venta:true,ocup:25},
-    "alta-pref":{nombre:"Preferencial",precio:80000,color:"#14b8a6",venta:true,ocup:20}}};
+    "alta-pref":{nombre:"Platea Lounge",precio:90000,color:"#b8b8b8",venta:true,ocup:20}}};
+EJEMPLO.campo.sinFoh = 0;   // 1 = show sin FOH: se habilitan las 56 butacas de su lugar (filas 21 a 27, asientos 24 a 31)
 EJEMPLO.campo.palcoPersonas = 6;   // personas por palco (SUPUESTO); el precio es por palco entero
 EJEMPLO.campo.plateaFilas = 5; EJEMPLO.campo.plateaPorFila = 20;
 EJEMPLO.campo.anguloBaja = 20; EJEMPLO.campo.anguloAlta = 30;     // diagonal muerta de vision desde los bordes de la boca del escenario (SUPUESTO)   // platea chica al fondo del campo cuando el campo es de pie (SUPUESTO)
@@ -318,14 +332,23 @@ function vision(s){
 
 // butacas: una malla repetida por cada lugar (asiento + respaldo)
 const seatGeo = mergeGeometries([new THREE.BoxGeometry(.44,.06,.40).translate(0,0,0), new THREE.BoxGeometry(.44,.42,.06).translate(0,.22,.19)]);
-const seatMat = new THREE.MeshStandardMaterial({roughness:.6});
+const seatMat = new THREE.MeshStandardMaterial({roughness:.6, clippingPlanes: CLIPS});   /* el corte tambien saca la bandeja en la vista del campo */
 let mesh = null, SEATS = [], selected = -1;
 const OCC = new THREE.Color(0x3a3537), SEL = new THREE.Color(0xffffff), OFF = new THREE.Color(0x1c191a);
 function hash(s){ let h = 2166136261; for(let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
 function campoSeats(){
   if(!DATA) return [];
-  // plot oficial (L2 ARENA - 2026.dwg): 1316 sillas con su fila y numero reales; las primeras filasVip son VIP
-  if(DATA.plano) return DATA.plano.sillas.map(([x, z, f, n]) => ({z: f <= CFG.campo.filasVip ? "campo-vip" : "campo", f, n, p: [x, DATA.cancha.y + .45, z], d: [0, -1], plano: true}));
+  // plot oficial (L2 ARENA - 2026.dwg) con los sectores de "Plateas L2 ARENA con sectores": fila y numero reales
+  if(DATA.plano){
+    const sec = (f, n) => (f <= 8 ? "ABC" : f <= 14 ? "DEF" : f <= 20 ? "GHI" : "JJJ")[n <= 18 ? 0 : n <= 36 ? 1 : 2];
+    const foh = (f, n) => f >= 21 && n >= 24 && n <= 31;
+    let ss = DATA.plano.sillas.filter(([x, z, f, n]) => !foh(f, n));
+    if(CFG.campo.sinFoh){   // lugar del FOH: 8 butacas por fila entre la 23 y la 32 de esa fila
+      for(let f = 21; f <= 27; f++){ const a = ss.find(s => s[2] === f && s[3] === 23), b = ss.find(s => s[2] === f && s[3] === 32); if(!a || !b) continue;
+        for(let n = 24; n <= 31; n++){ const t = (n - 23) / 9; ss.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, f, n]); } }
+    }
+    return ss.map(([x, z, f, n]) => ({z: "campo-" + sec(f, n), f, n, p: [x, DATA.cancha.y + .45, z], d: [0, -1], plano: true}));
+  }
   const c = CFG.campo, cz = DATA.cancha, out = [];
   const zf = DATA.frente_escenario, dirZ = Math.sign(((cz.z[0]+cz.z[1])/2) - zf) || 1; // hacia la cancha
   const half = Math.floor(c.porFila / 2), x0 = stagePt.x;
@@ -731,13 +754,13 @@ $("bModo").addEventListener("click", () => { CFG.campo.modo = CFG.campo.modo ===
 const FS = [["nombre","Nombre del show","text"],["gira","Gira o subtítulo","text"],["fecha","Fecha","date"],["hora","Hora","time"],["lugar","Lugar","text"],["moneda","Moneda (código, ej. ARS o USD)","text"]];
 const FC = [["filas","Filas de sillas","number",1,60,1],["porFila","Sillas por fila","number",2,80,1],["filasVip","Filas VIP (las primeras)","number",0,60,1],
   ["distEscenario","Distancia al escenario (m)","number",1,15,.1],["sepFila","Separación entre filas (m)","number",.7,2,.05],["sepAsiento","Ancho de cada silla (m)","number",.45,1,.01],
-  ["pasillo","Pasillo central (m)","number",0,6,.1],["capacidadPie","Capacidad de pie (personas)","number",0,10000,10],
+  ["pasillo","Pasillo central (m)","number",0,6,.1],["capacidadPie","Capacidad de pie (personas)","number",0,10000,10],["sinFoh","Show sin FOH: 1 = sí (+56 butacas), 0 = no","number",0,1,1],
   ["anguloBaja","Ángulo muerto de visión, campo (°)","number",0,80,1],["anguloAlta","Ángulo muerto de visión, bandeja (°)","number",0,80,1]];
 function inp(lbl, type, val, on, a){ const l = document.createElement("label"); l.textContent = lbl; const i = document.createElement("input"); i.type = type; i.value = val;
   if(a){ i.min = a[0]; i.max = a[1]; i.step = a[2]; } i.disabled = !canEdit; i.addEventListener("input", () => { on(i); dirty = true; $("saveSt").textContent = "Hay cambios sin guardar."; }); l.append(i); return l; }
 function fillForm(){
   const fs = $("fShow"); fs.replaceChildren(...FS.map(([k, l, t]) => inp(l, t, CFG.show[k], i => { CFG.show[k] = k === "moneda" ? i.value.toUpperCase().trim() : i.value; header(); })));
-  const fc = $("fCampo"); fc.replaceChildren(...FC.filter(([k]) => !(DATA && DATA.plano) || !["filas","porFila","distEscenario","sepFila","sepAsiento","pasillo"].includes(k)).map(([k, l, t, a, b, s]) => inp(l, t, CFG.campo[k], i => { const v = parseFloat(i.value); if(!isNaN(v)) CFG.campo[k] = Math.min(b, Math.max(a, v)); }, [a, b, s])));
+  const fc = $("fCampo"); fc.replaceChildren(...FC.filter(([k]) => !(DATA && DATA.plano) || !["filas","porFila","distEscenario","sepFila","sepAsiento","pasillo","filasVip"].includes(k)).map(([k, l, t, a, b, s]) => inp(l, t, CFG.campo[k], i => { const v = parseFloat(i.value); if(!isNaN(v)) CFG.campo[k] = Math.min(b, Math.max(a, v)); }, [a, b, s])));
   for(const b of $("segModo").children){ b.setAttribute("aria-pressed", String(CFG.campo.modo === b.dataset.m)); b.disabled = !canEdit; }
   const tb = $("fSec"); tb.replaceChildren();
   for(const [z, desc] of ZONAS){
